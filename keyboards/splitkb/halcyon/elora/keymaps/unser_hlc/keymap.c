@@ -153,6 +153,78 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
 // clang-format on
 
 // -----------------------------------------------------------------------------
+// macOS close shortcuts
+// -----------------------------------------------------------------------------
+
+#define MAC_CLOSE_HOLD_MS 1000
+
+enum mac_close_state {
+    MAC_CLOSE_IDLE,
+    MAC_CLOSE_PENDING,
+    MAC_CLOSE_SUPPRESSED,
+};
+
+static struct {
+    uint8_t              keycode;
+    enum mac_close_state state;
+    uint16_t             started_at;
+} mac_close_keys[] = {
+    {.keycode = DE_Q},
+    {.keycode = DE_W},
+};
+
+static bool mac_close_chord_active(void) {
+    uint8_t layer = get_highest_layer(layer_state | default_layer_state);
+    uint8_t mods  = get_mods();
+    return layer >= LAYER_MAC_BASE && layer <= LAYER_MAC_SPEC && (mods & MOD_MASK_GUI) &&
+           !((mods | get_weak_mods() | get_oneshot_mods()) & ~MOD_MASK_GUI);
+}
+
+static bool process_mac_close_shortcut(uint16_t keycode, bool pressed) {
+    for (uint8_t i = 0; i < ARRAY_SIZE(mac_close_keys); ++i) {
+        if (keycode != mac_close_keys[i].keycode) {
+            continue;
+        }
+
+        if (mac_close_keys[i].state != MAC_CLOSE_IDLE) {
+            if (!pressed) {
+                mac_close_keys[i].state = MAC_CLOSE_IDLE;
+            }
+            return false;
+        }
+
+        if (pressed && mac_close_chord_active()) {
+            mac_close_keys[i].started_at = timer_read();
+            mac_close_keys[i].state      = MAC_CLOSE_PENDING;
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void housekeeping_task_user(void) {
+    for (uint8_t i = 0; i < ARRAY_SIZE(mac_close_keys); ++i) {
+        if (mac_close_keys[i].state != MAC_CLOSE_PENDING) {
+            continue;
+        }
+
+        // Consume the eventual release even after cancellation or dispatch.
+        if (!mac_close_chord_active()) {
+            mac_close_keys[i].state = MAC_CLOSE_SUPPRESSED;
+        } else if (timer_elapsed(mac_close_keys[i].started_at) >= MAC_CLOSE_HOLD_MS) {
+            mac_close_keys[i].state = MAC_CLOSE_SUPPRESSED;
+            tap_code(mac_close_keys[i].keycode);
+        }
+    }
+}
+
+void post_process_record_user(uint16_t keycode, keyrecord_t *record) {
+    // Check after QMK updates modifiers and layers, even between scan cycles.
+    housekeeping_task_user();
+}
+
+// -----------------------------------------------------------------------------
 // RGB matrix behaviour
 // -----------------------------------------------------------------------------
 
@@ -169,7 +241,7 @@ bool process_record_user(uint16_t keycode, keyrecord_t *record) {
         return false;
     }
 
-    return true;
+    return process_mac_close_shortcut(keycode, record->event.pressed);
 }
 
 // -----------------------------------------------------------------------------
